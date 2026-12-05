@@ -328,12 +328,17 @@ export class TexturePainter {
     const rx = az / hl, rz = -ax / hl;
     const ux = ay * rz, uy = az * rx - ax * rz, uz = -ay * rx;
     const rot = (item.rot || 0) * Math.PI / 180;
+    const cos = Math.cos(rot), sin = Math.sin(rot);
+    /* 图案斜着占地方：投影框要罩住它转了之后的外接框，不然转出去的角不在框里、印不出来。
+       选中框跟着图案转，它外扩的那一圈按对角方向算（没转的时候就是 margin） */
+    const ac = Math.abs(cos), as = Math.abs(sin);
+    const pad = sel ? this.margin * (ac + as) + this.lineW : 0;
     return {
       w, h, px, py, pz, ax, ay, az, rx, rz, ux, uy, uz,
-      cos: Math.cos(rot), sin: Math.sin(rot), flip: !!item.flip, sel,
-      HW: w / 2 + this.margin, HH: h / 2 + this.margin,      // 选中框的位置
-      HS: w / 2 + (sel ? this.margin + this.lineW : 0),      // 投影框：图案本身；选中时带外框
-      HT: h / 2 + (sel ? this.margin + this.lineW : 0),
+      cos, sin, flip: !!item.flip, sel,
+      HW: w / 2 + this.margin, HH: h / 2 + this.margin,      // 选中框的位置（图案自己坐标里的）
+      HS: (w * ac + h * as) / 2 + pad,                        // 投影框：图案的外接框；选中时带外框
+      HT: (w * as + h * ac) / 2 + pad,
     };
   }
 
@@ -486,7 +491,7 @@ export class TexturePainter {
           let color;
           if (iu < 0 || iu >= 1 || iv < 0 || iv >= 1) {
             /* 图以外：只有选中框的虚线段 */
-            if (!sel || !this.onOutline(s, T, fr)) continue;
+            if (!sel || !this.onOutline(lx, ly, fr)) continue;
             color = outline;
           } else {
             /* 双线性取样，按预乘 alpha 插值（边缘不会掺进透明像素的黑色） */
@@ -497,7 +502,7 @@ export class TexturePainter {
             const a00 = src[q00 + 3], a10 = src[q10 + 3], a01 = src[q01 + 3], a11 = src[q11 + 3];
             const a = a00 * b0 + a10 * b1 + a01 * b2 + a11 * b3;
             if (a < 1) {
-              if (!sel || !this.onOutline(s, T, fr)) continue;
+              if (!sel || !this.onOutline(lx, ly, fr)) continue;
               color = outline;
             } else {
               const inv = 1 / a;
@@ -541,9 +546,10 @@ export class TexturePainter {
     st.tiles = uniq.subarray(0, m);
   }
 
-  /* 投影坐标 (S, T)（x 向右、y 向下）是否落在选中框的实线段上。框在图案外扩 margin 处 */
-  onOutline(S, T, fr) {
-    const qx = Math.abs(S) - fr.HW, qy = Math.abs(T) - fr.HH;
+  /* 图案坐标 (lx, ly)（投影坐标转回图案自己的朝向之后，x 向右、y 向下）是否落在选中框的实线段上。
+     框跟着图案一起转，在图案外扩 margin 处 */
+  onOutline(lx, ly, fr) {
+    const qx = Math.abs(lx) - fr.HW, qy = Math.abs(ly) - fr.HH;
     if (qx <= 0 && qy <= 0) return false;
     const dist = qx > 0 && qy > 0 ? Math.sqrt(qx * qx + qy * qy) : Math.max(qx, qy);
     if (dist > this.lineW) return false;
@@ -551,11 +557,11 @@ export class TexturePainter {
     const { HW, HH } = fr;
     let pos;
     if (qx > qy) {
-      const y = Math.max(-HH, Math.min(HH, T));
-      pos = S > 0 ? 2 * HW + (y + HH) : 4 * HW + 2 * HH + (HH - y);
+      const y = Math.max(-HH, Math.min(HH, ly));
+      pos = lx > 0 ? 2 * HW + (y + HH) : 4 * HW + 2 * HH + (HH - y);
     } else {
-      const x = Math.max(-HW, Math.min(HW, S));
-      pos = T > 0 ? 2 * HW + 2 * HH + (HW - x) : x + HW;
+      const x = Math.max(-HW, Math.min(HW, lx));
+      pos = ly > 0 ? 2 * HW + 2 * HH + (HW - x) : x + HW;
     }
     return (pos / this.dashLen) % 1 < DASH_DUTY;
   }
@@ -795,7 +801,8 @@ export class TexturePainter {
     this.recompose([...st.tiles]);
   }
 
-  /* 世界坐标的点是否落在这个元素的图案上（拾取用）。图案四周多留一点可点范围，细的图案也好点中 */
+  /* 世界坐标的点是否落在这个元素的图案上（拾取用）。按图案转过之后的朝向算，
+     图案四周多留一点可点范围，细的图案也好点中 */
   contains(item, p) {
     const f = this.state.get(item)?.fr;
     if (!f) return false;
@@ -804,7 +811,9 @@ export class TexturePainter {
     const t = dx * f.ux + dy * f.uy + dz * f.uz;
     const d = dx * f.ax + dy * f.ay + dz * f.az;
     const m = Math.max(0.006, Math.min(f.w, f.h) * 0.06);
-    return Math.abs(s) <= f.w / 2 + m && Math.abs(t) <= f.h / 2 + m && d >= -DEPTH_BEHIND && d <= DEPTH_FRONT;
+    const T = -t;
+    const lx = s * f.cos + T * f.sin, ly = T * f.cos - s * f.sin;
+    return Math.abs(lx) <= f.w / 2 + m && Math.abs(ly) <= f.h / 2 + m && d >= -DEPTH_BEHIND && d <= DEPTH_FRONT;
   }
 
   /* 清空叠加层（upload 为真时同步到显卡）。调用后要重新 setItems / 重画 */
