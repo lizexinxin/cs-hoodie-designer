@@ -11,6 +11,8 @@
 - `classic_blank_hoodie.glb`
 - `classic_black_flame_hoodie.glb`
 
+`classic_blank_hoodie.glb` 的多角度效果图在仓库根目录的 `images/`（正面 / 背面 / 左 45 度 / 左侧）。
+
 这两个文件随仓库提交，在 `.gitignore` 中单独放行；其他模型文件默认不入库，
 需要提交时在 `.gitignore` 末尾追加一行 `!model/<文件名>`。
 
