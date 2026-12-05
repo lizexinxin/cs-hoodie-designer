@@ -1,12 +1,16 @@
+node_modules/
+dist/
 .idea/
 .DS_Store
-model/*.glb
-model/*.gltf
-model/*.bin
-model/*.png
-model/*.jpg
-model/*.jpeg
-model/*.ktx2
+
+# public/model/ 下的模型默认不入库（体积大），需要提交的在末尾单独放行
+public/model/*.glb
+public/model/*.gltf
+public/model/*.bin
+public/model/*.png
+public/model/*.jpg
+public/model/*.jpeg
+public/model/*.ktx2
 # 随仓库提交的模型
-!model/classic_blank_hoodie.glb
-!model/classic_black_flame_hoodie.glb
+!public/model/classic_blank_hoodie.glb
+!public/model/classic_black_flame_hoodie.glb
