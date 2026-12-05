@@ -2,14 +2,11 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { teamById, badgeCanvas } from '../core/teams.js';
-import { ZONE_KEYS, createDesign, mkText, mkLogo } from '../core/design.js';
+import { ZONE_KEYS, createDesign } from '../core/design.js';
 import { PRESETS, PRESET_LIST } from '../core/presets.js';
 import { loadSave, saveDesign } from '../core/storage.js';
 import { detectModel, assetUrl } from '../core/assets.js';
 import { contrastFor } from './color.js';
-import { createFabric, createNoiseCanvas } from './fabric.js';
-import { buildProceduralGarment, ZONE_CFG } from './garment.js';
-import { paintZone as paintZoneCanvas } from './paint.js';
 import { buildSurface } from './surface.js';
 import { TexturePainter } from './painter.js';
 import { createStudio } from './studio.js';
@@ -23,6 +20,9 @@ export const VIEW_PRESETS = {
 };
 export const EXPORT_VIEWS = { front: 0, back: Math.PI, left: -Math.PI / 2, right: Math.PI / 2 };
 const SAVE_DELAY = 350;   // 停止修改这么久后写 localStorage
+/* 预设排版的坐标空间：一块虚拟的印花区贴图，单位是它的像素。预设里元素的位置（x / y）、
+   默认徽章宽度（210px）、字号都按它来定，套到模型上时等比铺到正 / 背面（见 zoneMap） */
+const ZONE_CFG = { front: { W: 1024, H: 1520 }, back: { W: 1024, H: 1520 } };
 
 /* 按表面法线判断落在哪个印花区 */
 export function zoneByNormal(n) {
@@ -43,8 +43,9 @@ export function zoneByNormal(n) {
  *   { type: 'toast', message }   提示一条消息
  * React 侧（state/store.js）据此把可见状态投影成 React state。
  *
- * 印花有两种画法：没有真实模型时画在程序化卫衣的印花区贴图上（paint.js）；
- * model/ 里有 GLB 时交给纹理画笔，把队徽 / 文字画进模型自己的 UV 贴图（painter.js）。
+ * 卫衣是 model/ 里的真实模型，队徽 / 文字由纹理画笔画进它自己的 UV 贴图（painter.js）。
+ * 模型是异步加载的，就绪之前（loadState 不是 'ready'）场景里只有摄影棚：
+ * 设计操作一律提示并忽略，也不写存档——设计要等模型就绪后才读档，不能拿空设计把存档覆盖掉。
  */
 export class HoodieDesigner {
   constructor(container) {
@@ -52,12 +53,12 @@ export class HoodieDesigner {
 
     /* 设计数据与交互状态 */
     this.design = createDesign();
-    this.mode = 'procedural';    // 'procedural' 内置卫衣 | 'model' 真实模型（印花画进它的贴图）
+    this.loadState = 'loading';  // 'loading' 模型加载中 | 'ready' 可以设计 | 'error' 没有可用模型（原因在 loadError）
+    this.loadError = null;
     this.selected = null;        // { zone, item }
     this.placingTeam = null;     // 放置模式中的队伍 id
     this.autoRotate = true;
     this.uploads = {};           // teamId -> { data, img }
-    this.exporting = false;
     this.gesture = { drag: null, rotating: false, pinch: null };   // 视口里正在进行的手势
 
     /* 相机：自写轨道，带阻尼（t* 是目标值） */
@@ -70,13 +71,7 @@ export class HoodieDesigner {
     this.camera = studio.camera;
     this.pmrem = studio.pmrem;
 
-    this.fabric = createFabric();
-    this.garment = buildProceduralGarment(this.renderer, this.fabric);
-    this.scene.add(this.garment.root);
-    this.hitTargets = Object.values(this.garment.zoneMeshes).map(z => z.mesh);
-    this.noise = createNoiseCanvas();
-
-    /* 模型模式 */
+    /* 模型：加载完成后才有 */
     this.modelRoot = null;
     this.modelMeshes = [];
     this.draco = null;
@@ -101,7 +96,8 @@ export class HoodieDesigner {
       const dt = Math.min((now - this._lastT) / 1000, 0.1);
       this._lastT = now;
       const g = this.gesture;
-      if (this.autoRotate && !g.drag && !g.rotating && !g.pinch) this.orbit.tAz += dt * 0.35;
+      // 模型就绪之前不自动转：不管加载多久，卫衣都是从正面开始转
+      if (this.loadState === 'ready' && this.autoRotate && !g.drag && !g.rotating && !g.pinch) this.orbit.tAz += dt * 0.35;
       const k = 1 - Math.exp(-dt * 9);
       this.orbit.az += (this.orbit.tAz - this.orbit.az) * k;
       this.orbit.pol += (this.orbit.tPol - this.orbit.pol) * k;
@@ -116,23 +112,19 @@ export class HoodieDesigner {
 
   async init() {
     try {
-      await this.loadDetectedModel();
+      const ok = await this.loadDetectedModel();
       if (this._disposed) return;
-      const hadSave = this.restoreSave();
-      this.setColor(this.design.color);
-      if (!hadSave) {
-        // 首次打开：给一套默认排版（正面 A + 背面 B）
-        const back = PRESETS.B().back;
-        if (this.mode === 'model') {
-          this.placePreset({ front: PRESETS.A().front, back });   // 里面已经整体重画过
-        } else {
-          this.applyPreset('A');
-          this.design.zones.back.items = back;
-          this.refreshAllZones();
+      if (ok) {
+        const hadSave = this.restoreSave();
+        this.setColor(this.design.color);
+        if (!hadSave) {
+          // 首次打开：给一套默认排版（正面 A + 背面 B）
+          this.placePreset({ front: PRESETS.A().front, back: PRESETS.B().back });   // 里面已经整体重画过
+          this.commit();
         }
-        this.commit();
+        this.updateCamera();
       }
-      this.updateCamera();
+      this.notify();   // 加载状态定了：视口上的提示跟着变
     } catch (e) {
       document.title = 'INIT ERR ' + (e && (e.message || e));
       console.error(e);
@@ -170,29 +162,43 @@ export class HoodieDesigner {
     this._saveTimer = setTimeout(() => this.save(), SAVE_DELAY);
   }
 
-  /* ========== 模型模式 ========== */
+  /* 模型还没就绪（加载中 / 加载失败）：设计都得有模型，提示一句，调用方直接返回 */
+  notReady() {
+    if (this.loadState === 'ready') return false;
+    this.toast(this.loadState === 'error' ? '模型没加载成功，暂时没法编辑' : '模型还在加载，稍等一下');
+    return true;
+  }
 
-  /* 加载 model/ 里探测到的真实模型；加载失败、或模型没法印花（没有 UV）时退回内置卫衣 */
+  /* ========== 模型 ========== */
+
+  /* 加载 model/ 里探测到的模型，成功返回 true。没找到模型、加载失败、或者模型没法印花（没有 UV）时
+     把模型拿掉、记下原因（视口上显示），返回 false：这时没有可用的卫衣，既不读档也不写档 */
   async loadDetectedModel() {
-    const url = await detectModel();
-    if (!url || this._disposed) return;
-    this.mode = 'model';
-    this.garment.root.visible = false;   // 避免内置卫衣盖住真实模型
+    const fail = why => {
+      this.unloadModel();
+      this.loadState = 'error';
+      this.loadError = why;
+    };
     try {
+      const url = await detectModel();
+      if (this._disposed) return false;   // 取清单期间被卸载了（React 开发模式会挂载两次）：别再去下载模型
+      if (!url) {
+        fail('没有找到卫衣模型：把 GLB 放进 public/model/ 后刷新页面');
+        return false;
+      }
       await this.loadModel(url);
     } catch (e) {
       console.error(e);
-      this.unloadModel();
-      this.toast('真实模型加载失败，已改用内置卫衣');
-      return;
+      fail(`模型加载失败：${e && (e.message || e)}。刷新页面重试，或者换一个模型`);
+      return false;
     }
-    if (this._disposed) return;
+    if (this._disposed) return false;
     if (!this.surface.parts.some(p => p.paintable)) {
-      this.unloadModel();
-      this.toast('这个模型没有 UV 贴图坐标，没法在上面印花，已改用内置卫衣');
-      return;
+      fail('这个模型没有 UV 贴图坐标，没法在上面印花：换一个带 UV 的模型后刷新页面');
+      return false;
     }
-    this.toast('已加载真实模型');
+    this.loadState = 'ready';
+    return true;
   }
 
   async loadModel(url) {
@@ -234,6 +240,7 @@ export class HoodieDesigner {
     this.painter.contrast = contrastFor(this.design.color);
   }
 
+  /* 把加载了却用不了的模型从场景里拿掉 */
   unloadModel() {
     if (this.modelRoot) this.scene.remove(this.modelRoot);
     this.painter?.dispose();
@@ -241,15 +248,13 @@ export class HoodieDesigner {
     this.modelMeshes = [];
     this.surface = null;
     this.painter = null;
-    this.mode = 'procedural';
-    this.garment.root.visible = true;
   }
 
-  /* 模型模式下参与绘制的元素：带锚点（point）的，按「区 → 图层」排成一条清单 */
+  /* 参与绘制的元素：带锚点（point）的，按「区 → 图层」排成一条清单 */
   modelItems() {
     return ZONE_KEYS.flatMap(k => this.design.zones[k].items.filter(it => it.point));
   }
-  /* 模型模式下增删 / 调序之后调用：把新清单交给画笔。只更新清单，重画另行触发 */
+  /* 增删 / 调序之后调用：把新清单交给画笔。只更新清单，重画另行触发 */
   syncPainter() {
     this.painter.setItems(this.modelItems());
   }
@@ -352,24 +357,21 @@ export class HoodieDesigner {
     this.commit();
   }
 
-  /* 素布材质统一换色；模型模式下模型材质也换色（材质颜色 × 底色贴图），文字的自动对比色要跟着变 */
+  /* 模型材质换色（材质颜色 × 底色贴图），文字的自动对比色要跟着变。
+     模型没就绪时只记下颜色，就绪后 init() 会统一套一次 */
   applyColor() {
-    this.fabric.applyColor(this.design.color);
-    if (this.mode === 'model') {
-      const base = new THREE.Color(this.design.color);
-      for (const m of this.modelMeshes) {
-        const mats = Array.isArray(m.material) ? m.material : [m.material];
-        for (const mm of mats) mm.color?.set(base);
-      }
-      // 印花是在着色器里后盖上去的，不会被衣色染到；只有文字的自动对比色 / 自动描边依赖衣色
-      this.painter.contrast = contrastFor(this.design.color);
-      this.painter.repaintWhere(it => it.type === 'text' && (it.color === 'auto' || it.stroke));
-      return;
+    if (!this.painter) return;
+    const base = new THREE.Color(this.design.color);
+    for (const m of this.modelMeshes) {
+      const mats = Array.isArray(m.material) ? m.material : [m.material];
+      for (const mm of mats) mm.color?.set(base);
     }
-    this.refreshAllZones();
+    // 印花是在着色器里后盖上去的，不会被衣色染到；只有文字的自动对比色 / 自动描边依赖衣色
+    this.painter.contrast = contrastFor(this.design.color);
+    this.painter.repaintWhere(it => it.type === 'text' && (it.color === 'auto' || it.stroke));
   }
 
-  /* ========== 印花区 / 贴图 ========== */
+  /* ========== 贴图 ========== */
 
   resolveImg(teamId) {
     const up = this.uploads[teamId];
@@ -377,28 +379,9 @@ export class HoodieDesigner {
     return badgeCanvas(teamById(teamId));
   }
 
-  refreshZone(zoneKey) {
-    if (this.mode === 'model') this.painter.repaintItems(this.design.zones[zoneKey].items);
-    else this.paintZone(zoneKey);
-  }
   refreshAllZones() {
-    if (this.mode === 'model') {
-      this.syncPainter();
-      this.painter.repaintAll();
-    } else for (const k in this.garment.zoneMeshes) this.paintZone(k);
-  }
-
-  /* 程序化模式：把一个区重画到贴图上 */
-  paintZone(zoneKey) {
-    const sel = this.selected;
-    paintZoneCanvas(this.garment.zoneMeshes[zoneKey], {
-      color: this.design.color,
-      items: this.design.zones[zoneKey].items,
-      selection: sel && sel.zone === zoneKey ? sel.item : null,
-      exporting: this.exporting,
-      noise: this.noise,
-      resolveImg: id => this.resolveImg(id),
-    });
+    this.syncPainter();
+    this.painter.repaintAll();
   }
 
   /* ========== 拾取 ========== */
@@ -411,30 +394,9 @@ export class HoodieDesigner {
     this.raycaster.setFromCamera(this.pointerNDC, this.camera);
   }
 
-  /* 程序化模式：射线打印花区条带，返回 { key, px, py }（贴图像素坐标） */
-  pickZone(clientX, clientY) {
-    this.setRay(clientX, clientY);
-    const hits = this.raycaster.intersectObjects(this.hitTargets, false);
-    if (!hits.length) return null;
-    const h = hits[0];
-    const z = this.garment.zoneMeshes[h.object.userData.zoneKey];
-    return { key: z.key, px: h.uv.x * z.cfg.W, py: (1 - h.uv.y) * z.cfg.H };
-  }
-
-  /* 命中测试：从上层到下层找点到的元素（用绘制时记下的半宽 / 半高） */
-  hitItem(zoneKey, px, py) {
-    const items = this.design.zones[zoneKey].items;
-    for (let i = items.length - 1; i >= 0; i--) {
-      const it = items[i];
-      const hw = Math.max((it._hw || 60) * 1.12 + 12, 40);
-      const hh = Math.max((it._hh || 60) * 1.12 + 12, 40);
-      if (Math.abs(px - it.x) <= hw && Math.abs(py - it.y) <= hh) return it;
-    }
-    return null;
-  }
-
-  /* 模型模式：打一条射线，返回命中的表面 hit，以及这个位置最上层的元素 item（可能没有） */
+  /* 打一条射线，返回命中的表面 hit，以及这个位置最上层的元素 item（可能没有）。模型没就绪时返回 null */
   pickModel(clientX, clientY) {
+    if (!this.surface) return null;
     this.setRay(clientX, clientY);
     const hit = this.surface.raycast(this.raycaster.ray.origin, this.raycaster.ray.direction);
     if (!hit) return null;
@@ -453,31 +415,20 @@ export class HoodieDesigner {
   select(zoneKey, item) {
     const prev = this.selected;
     this.selected = item ? { zone: zoneKey, item } : null;
-    if (this.mode === 'model') {
-      // 选中框是画进贴图的：只有选中态变了的两个元素需要重画
+    // 选中框是画进贴图的：只有选中态变了的两个元素需要重画（模型没就绪时没有元素可选中）
+    if (this.painter) {
       this.painter.selected = item;
       if (prev && prev.item !== item) this.painter.repaintItem(prev.item);
       if (item) this.painter.repaintItem(item);
-    } else {
-      if (prev) this.refreshZone(prev.zone);
-      if (this.selected) this.refreshZone(this.selected.zone);
     }
     this.notify();
   }
 
   /* 进入 / 退出放置模式：下一步点在卫衣上的位置就是落点 */
   setPlacing(teamId) {
+    if (teamId && this.notReady()) return;
     this.placingTeam = teamId;
     this.notify();
-  }
-
-  placeLogo(teamId, zoneKey, px, py) {
-    const item = mkLogo(teamId, px, py);
-    this.design.zones[zoneKey].items.push(item);
-    this.setPlacing(null);
-    this.select(zoneKey, item);
-    this.commit();
-    this.toast(`已放置 ${teamById(teamId).name}，拖动可调整位置`);
   }
 
   /* hit 是 pickModel() 返回的表面命中 */
@@ -493,7 +444,7 @@ export class HoodieDesigner {
     this.toast(`已放置 ${teamById(teamId).name}，拖动可调整位置`);
   }
 
-  /* 拖动模型模式下的元素：锚点跟着指针底下的表面走。拖到别的区（比如从正面拖到袖子）时归属也跟着改 */
+  /* 拖动元素：锚点跟着指针底下的表面走。拖到别的区（比如从正面拖到袖子）时归属也跟着改 */
   moveModelItem(item, hit) {
     item.point = hit.point.toArray();
     item.normal = hit.normal.toArray();
@@ -519,8 +470,7 @@ export class HoodieDesigner {
     const sel = this.selected;
     if (!sel) return;
     Object.assign(sel.item, patch);
-    if (this.mode === 'model') this.painter.repaintItem(sel.item);
-    else this.refreshZone(sel.zone);
+    this.painter.repaintItem(sel.item);
     this.commit();
   }
 
@@ -532,11 +482,9 @@ export class HoodieDesigner {
     const i = arr.indexOf(sel.item);
     const j = THREE.MathUtils.clamp(delta === Infinity ? arr.length - 1 : i + delta, 0, arr.length - 1);
     arr.splice(j, 0, arr.splice(i, 1)[0]);
-    if (this.mode === 'model') {
-      // 清单顺序（图层）变了：与它重叠的元素要按新顺序重画
-      this.syncPainter();
-      this.painter.repaintItem(sel.item);
-    } else this.refreshZone(sel.zone);
+    // 清单顺序（图层）变了：与它重叠的元素要按新顺序重画
+    this.syncPainter();
+    this.painter.repaintItem(sel.item);
     this.commit();
   }
 
@@ -545,37 +493,25 @@ export class HoodieDesigner {
     if (!sel) return;
     const arr = this.design.zones[sel.zone].items;
     arr.splice(arr.indexOf(sel.item), 1);
-    if (this.mode === 'model') {
-      this.selected = null;
-      this.painter.selected = null;
-      this.painter.dropItem(sel.item);
-      this.syncPainter();
-    } else {
-      this.select(null);
-      this.refreshZone(sel.zone);
-    }
+    this.selected = null;
+    this.painter.selected = null;
+    this.painter.dropItem(sel.item);
+    this.syncPainter();
     this.commit();
   }
 
-  /* 加一段自定义文字。程序化模式落在指定印花区正中；模型模式落在当前视角正对的位置 */
-  addText(str, zoneKey) {
-    if (this.mode === 'model') {
-      this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);   // 当前视角正对的位置
-      const hit = this.surface.raycast(this.raycaster.ray.origin, this.raycaster.ray.direction);
-      if (!hit) { this.toast('当前视角没对准卫衣，转一下视角再试'); return; }
-      const zk = zoneByNormal(hit.normal);
-      const item = { type: 'text', text: str, size: 130, scale: 1, rot: 0, color: 'auto', stroke: false, zone: zk,
-        point: hit.point.toArray(), normal: hit.normal.toArray() };
-      this.design.zones[zk].items.push(item);
-      this.syncPainter();
-      this.select(zk, item);
-      this.commit();
-      return;
-    }
-    const { W, H } = ZONE_CFG[zoneKey];
-    const item = mkText(str, W, { size: zoneKey.startsWith('sleeve') ? 110 : 130, x: W / 2, y: H / 2 });
-    this.design.zones[zoneKey].items.push(item);
-    this.select(zoneKey, item);
+  /* 加一段自定义文字，落在当前视角正对的位置 */
+  addText(str) {
+    if (this.notReady()) return;
+    this.raycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);   // 当前视角正对的位置
+    const hit = this.surface.raycast(this.raycaster.ray.origin, this.raycaster.ray.direction);
+    if (!hit) { this.toast('当前视角没对准卫衣，转一下视角再试'); return; }
+    const zk = zoneByNormal(hit.normal);
+    const item = { type: 'text', text: str, size: 130, scale: 1, rot: 0, color: 'auto', stroke: false, zone: zk,
+      point: hit.point.toArray(), normal: hit.normal.toArray() };
+    this.design.zones[zk].items.push(item);
+    this.syncPainter();
+    this.select(zk, item);
     this.commit();
   }
 
@@ -588,7 +524,7 @@ export class HoodieDesigner {
     }));
   }
 
-  /* 模型模式套用一套预设：各区的元素按「印花区 → 模型」的比例缩放，再钉到正 / 背面上 */
+  /* 套用一套预设：各区的元素按「印花区 → 模型」的比例缩放，再钉到正 / 背面上 */
   placePreset(out) {
     this.selected = null;
     this.painter.selected = null;
@@ -604,31 +540,21 @@ export class HoodieDesigner {
   }
 
   applyPreset(key) {
+    if (this.notReady()) return;
     const make = PRESETS[key];
     if (!make) return;
-    const out = make();
-    if (this.mode === 'model') this.placePreset(out);
-    else {
-      for (const k in out) {
-        this.design.zones[k].items = out[k];
-        if (out[k].length) this.refreshZone(k);
-      }
-      // 未涉及的区域重绘（可能被旧选择影响）
-      this.refreshAllZones();
-      this.select(null);
-    }
+    this.placePreset(make());
     this.commit();
     const name = PRESET_LIST.find(p => p.key === key)?.name || key;
     this.toast(`已应用预设 ${key} · ${name}，可继续手动微调`);
   }
 
   clearAll() {
+    if (this.notReady()) return;
     this.select(null);
     for (const k of ZONE_KEYS) this.design.zones[k].items = [];
-    if (this.mode === 'model') {
-      this.painter.clear();
-      this.syncPainter();
-    } else this.refreshAllZones();
+    this.painter.clear();
+    this.syncPainter();
     this.commit();
   }
 
@@ -650,11 +576,10 @@ export class HoodieDesigner {
   }
 
   setUpload(teamId, data, img) {
+    if (this.notReady()) return;
     this.uploads = { ...this.uploads, [teamId]: { data, img } };
-    if (this.mode === 'model') {
-      this.painter.invalidateLogo(teamId);
-      this.painter.repaintWhere(it => it.type === 'logo' && it.teamId === teamId);
-    } else this.refreshAllZones();
+    this.painter.invalidateLogo(teamId);
+    this.painter.repaintWhere(it => it.type === 'logo' && it.teamId === teamId);
     this.commit();
     this.toast(`已替换 ${teamById(teamId).name} 的队徽图`);
   }
@@ -662,23 +587,22 @@ export class HoodieDesigner {
   /* ========== 存档 / 读档 ========== */
 
   save() {
-    if (this._disposed) return;
     this._saveTimer = null;
+    // 模型没就绪时设计还没读档，写出去会把存档覆盖成空的
+    if (this._disposed || this.loadState !== 'ready') return;
     const uploads = {};
     for (const k in this.uploads) uploads[k] = this.uploads[k].data;
-    const ok = saveDesign({ v: 2, mode: this.mode, color: this.design.color, zones: this.design.zones, uploads });
+    // mode 固定是 'model'：更早的内置模型存档没有这个值，读档时靠它区分（见 restoreSave）
+    const ok = saveDesign({ v: 2, mode: 'model', color: this.design.color, zones: this.design.zones, uploads });
     if (!ok) this.toast('本地存档空间不足（图片太大），设计仍可用但不会自动保存');
   }
 
   /* 读档，返回是否读到了可用存档（格式见 core/storage.js） */
   restoreSave() {
     const data = loadSave();
-    if (data && data.mode === 'model' && this.mode !== 'model') {
-      this.toast('本地存档来自真实模型模式，把 GLB 放进 model/ 文件夹后可恢复');
-      return false;
-    }
-    if (data && data.mode === 'procedural' && this.mode === 'model') {
-      this.toast('本地存档来自程序化模式，模型模式下请重新排版');
+    /* 更早的内置模型留下的存档：元素只有印花区坐标、没有锚点，搬不到真实模型上。提示一下，改用默认排版 */
+    if (data && data.mode !== 'model') {
+      this.toast('本地存档来自旧版的内置模型，没法搬到真实模型上，已换成默认排版');
       return false;
     }
     if (!(data && (data.v === 1 || data.v === 2))) return false;
@@ -686,19 +610,16 @@ export class HoodieDesigner {
     this.design.color = data.color || this.design.color;
     for (const k of ZONE_KEYS) {
       this.design.zones[k].items = (data.zones?.[k]?.items || []).filter(it =>
-        it && (it.type === 'text' ? it.text : it.teamId) &&
-        (this.mode !== 'model' || it.point));
+        it && (it.type === 'text' ? it.text : it.teamId) && it.point);
     }
-    if (this.mode === 'model') {
-      this.painter.contrast = contrastFor(this.design.color);
-      for (const k of ZONE_KEYS) {
-        for (const it of this.design.zones[k].items) {
-          it.zone = k;
-          this.snapToSurface(it);
-        }
+    this.painter.contrast = contrastFor(this.design.color);
+    for (const k of ZONE_KEYS) {
+      for (const it of this.design.zones[k].items) {
+        it.zone = k;
+        this.snapToSurface(it);
       }
-      this.refreshAllZones();
     }
+    this.refreshAllZones();
 
     // 上传过的队徽图：数据先登记上（缩略图立即可用），图片都解码完再整体重绘一遍
     const ups = data.uploads || {};
@@ -748,13 +669,11 @@ export class HoodieDesigner {
 
   /* 按 EXPORT_VIEWS 里的方位导出一张 1400×1750 的高清 PNG（自动下载） */
   exportView(az) {
-    this.exporting = true;
+    if (this.notReady()) return;
     const sel = this.selected;
     if (sel) {   // 重画一遍选中的元素，这回不带选中框
-      if (this.mode === 'model') {
-        this.painter.showSelection = false;
-        this.painter.repaintItem(sel.item);
-      } else this.refreshZone(sel.zone);
+      this.painter.showSelection = false;
+      this.painter.repaintItem(sel.item);
     }
     const cw = this.container.clientWidth, ch = this.container.clientHeight;
     const pr = this.renderer.getPixelRatio();
@@ -776,12 +695,9 @@ export class HoodieDesigner {
     this.renderer.setSize(cw, ch, false);
     this.camera.aspect = cw / ch;
     this.camera.updateProjectionMatrix();
-    this.exporting = false;
     if (sel) {   // 选中框画回来
-      if (this.mode === 'model') {
-        this.painter.showSelection = true;
-        this.painter.repaintItem(sel.item);
-      } else this.refreshZone(sel.zone);
+      this.painter.showSelection = true;
+      this.painter.repaintItem(sel.item);
     }
     this.toast('已导出高清 PNG（1400×1750）');
   }
@@ -794,11 +710,10 @@ export class HoodieDesigner {
     return {
       designer: d,
       scene: d.scene,
-      zoneMeshes: d.garment.zoneMeshes,
       state: d.design,
       camera: d.camera,
       orbit: d.orbit,
-      get MODE() { return d.mode; },
+      get loadState() { return d.loadState; },
       get modelMeshes() { return d.modelMeshes; },
       get surface() { return d.surface; },
       get painter() { return d.painter; },

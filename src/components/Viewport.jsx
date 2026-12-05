@@ -33,9 +33,18 @@ export default function Viewport() {
         {placingName ? `在卫衣上点击放置 ${placingName}（Esc 取消）` : ''}
       </div>
       <ViewButtons />
+      <LoadState />
       <Toast />
     </div>
   );
+}
+
+/* 模型加载中 / 没有可用模型时的提示，盖在视口正中；加载好就消失 */
+function LoadState() {
+  const loadState = useApp(s => s.loadState);
+  const loadError = useApp(s => s.loadError);
+  if (loadState === 'ready') return null;
+  return <div id="loadState" className={loadState === 'error' ? 'error' : undefined}>{loadError || '模型加载中…'}</div>;
 }
 
 function ViewButtons() {

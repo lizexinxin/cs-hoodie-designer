@@ -11,7 +11,7 @@ const DEPTH_BEHIND = 0.35;     // 锚点后面这么远以内的面才参与（�
 const DEPTH_FRONT = 0.6;       // 锚点前面这么远以内的面才参与（袖子、帽子会挡在锚点前面）
 const Z_N = 256;               // 深度缓冲：投影框长边方向的格数
 const MAX_IMG_CACHE = 48;      // 元素位图缓存条数上限（改文字会不断产生新的位图）
-const SELECT_RGBA = [0x4d, 0xa3, 0xff];   // 选中框颜色，与程序化模式一致
+const SELECT_RGBA = [0x4d, 0xa3, 0xff];   // 选中框颜色
 const DASH_DUTY = 12 / 21;     // 选中框虚线：12 画 / 9 空
 
 /* 把边长压到不超过 limit 的 2 的幂（WebGL1 下非 2 的幂的贴图不能生成 mipmap） */
@@ -56,7 +56,7 @@ function pixelsOf(source, maxSide) {
 }
 
 /**
- * 纹理画笔（真实模型模式的印花系统）：把队徽 / 文字直接画进模型的 UV 贴图，
+ * 纹理画笔（设计器的印花系统）：把队徽 / 文字直接画进模型的 UV 贴图，
  * 而不是在衣服外面另贴一层悬浮的网格。
  *
  * 每个元素是一个正交投影——以锚点为中心、沿锚点处的表面法线看过去：
@@ -83,7 +83,7 @@ export class TexturePainter {
     this.renderer = renderer;
     this.surface = surface;
     this.resolveImg = resolveImg;
-    /* 尺寸单位：元素尺寸 = 像素值 × unit，和程序化卫衣上 1024px 宽的印花区等比例（210px 的徽章约占衣高一成） */
+    /* 尺寸单位：元素尺寸 = 像素值 × unit，和预设排版的 1024px 宽印花区等比例（210px 的徽章约占衣高一成） */
     const height = surface.box.getSize(new THREE.Vector3()).y;
     this.unit = height / 2048;
     const k = height / 1.76;

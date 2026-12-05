@@ -4,7 +4,8 @@ import { DEFAULT_COLOR } from '../core/design.js';
 /* 引擎状态里界面看得见的那一部分。design（各区元素）体量大、拖动时逐帧改，不进 React；
    需要时经 selected.item 直接读（见 SelectionPanel）。 */
 const visibleState = d => ({
-  mode: d.mode,
+  loadState: d.loadState,
+  loadError: d.loadError,
   color: d.design.color,
   selected: d.selected,
   placingTeam: d.placingTeam,
@@ -14,7 +15,8 @@ const visibleState = d => ({
 
 export const useApp = create((set, get) => ({
   designer: null,
-  mode: 'procedural',
+  loadState: 'loading',   // 'loading' 模型加载中 | 'ready' 可以设计 | 'error' 没有可用模型
+  loadError: null,        // loadState 为 'error' 时的原因
   color: DEFAULT_COLOR,
   selected: null,
   placingTeam: null,
@@ -41,7 +43,7 @@ export const useApp = create((set, get) => ({
   updateSelected: patch => get().designer?.updateSelected(patch),
   reorder: delta => get().designer?.reorder(delta),
   deleteSelected: () => get().designer?.deleteSelected(),
-  addText: (text, zoneKey) => get().designer?.addText(text, zoneKey),
+  addText: text => get().designer?.addText(text),
   applyPreset: key => get().designer?.applyPreset(key),
   clearAll: () => get().designer?.clearAll(),
   setView: name => get().designer?.setView(name),

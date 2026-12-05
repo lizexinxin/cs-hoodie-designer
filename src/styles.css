@@ -21,6 +21,15 @@ body {
 }
 #hint.show { display: block; }
 
+/* 模型加载中 / 加载失败的提示（视口正中） */
+#loadState {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  background: rgba(20,22,28,.85); border: 1px solid #ffffff22; color: #dfe2e8;
+  padding: 12px 20px; border-radius: 12px; font-size: 14px; line-height: 1.7;
+  backdrop-filter: blur(6px); pointer-events: none; max-width: 80%; text-align: center;
+}
+#loadState.error { border-color: #ff5c7a66; color: #ffc6d1; }
+
 #viewBtns {
   position: absolute; bottom: 16px; left: 50%; transform: translateX(-50%);
   display: flex; gap: 8px; align-items: center;

@@ -5,6 +5,8 @@ import * as THREE from 'three';
  * 外加键盘（Esc 取消、Delete 删除）和把图片拖进窗口替换徽章。
  * 正在进行的手势记在 d.gesture 上，主循环用它判断要不要暂停自动旋转。
  * 返回解绑函数。
+ *
+ * 绑定时模型可能还没加载完：涉及元素的交互都经 d.pickModel()，它这时恒返回 null，只剩下转视角。
  */
 export function bindInteraction(d) {
   const el = d.renderer.domElement;
@@ -20,31 +22,18 @@ export function bindInteraction(d) {
       gesture.drag = null; gesture.rotating = false;
       return;
     }
-    if (d.mode === 'model') {
-      const pick = d.pickModel(e.clientX, e.clientY);
-      if (pick && pick.item) {
-        d.setPlacing(null);
-        d.select(pick.item.zone, pick.item);
-        gesture.drag = { item: pick.item, mode: 'model' };
-        return;
-      }
-      if (d.placingTeam) {
-        if (pick) d.placeOnModel(d.placingTeam, pick.hit);
-        else d.toast('点在模型外面了，往卫衣上点');
-        return;
-      }
-    } else {
-      const hit = d.pickZone(e.clientX, e.clientY);
-      if (hit) {
-        const item = d.hitItem(hit.key, hit.px, hit.py);
-        if (item) {
-          d.setPlacing(null);
-          d.select(hit.key, item);
-          gesture.drag = { item, zoneKey: hit.key, dx: hit.px - item.x, dy: hit.py - item.y };
-          return;
-        }
-        if (d.placingTeam) { d.placeLogo(d.placingTeam, hit.key, hit.px, hit.py); return; }
-      }
+    /* 模型没就绪时 pickModel() 返回 null：这时点哪里都只是转视角 */
+    const pick = d.pickModel(e.clientX, e.clientY);
+    if (pick && pick.item) {
+      d.setPlacing(null);
+      d.select(pick.item.zone, pick.item);
+      gesture.drag = { item: pick.item };
+      return;
+    }
+    if (d.placingTeam) {
+      if (pick) d.placeOnModel(d.placingTeam, pick.hit);
+      else d.toast('点在模型外面了，往卫衣上点');
+      return;
     }
     d.select(null);
     gesture.rotating = true;
@@ -60,22 +49,9 @@ export function bindInteraction(d) {
       return;
     }
     if (gesture.drag) {
-      const drag = gesture.drag;
-      if (drag.mode === 'model') {
-        // 锚点跟着指针底下的表面走（指针压在元素自己身上也算）
-        const pick = d.pickModel(e.clientX, e.clientY);
-        if (pick) d.moveModelItem(drag.item, pick.hit);
-        return;
-      }
-      const hit = d.pickZone(e.clientX, e.clientY);
-      if (hit) {
-        if (drag.zoneKey !== hit.key) d.refreshZone(drag.zoneKey);
-        drag.zoneKey = hit.key;
-        drag.item.x = hit.px - drag.dx;
-        drag.item.y = hit.py - drag.dy;
-        d.refreshZone(hit.key);
-        d.commit();
-      }
+      // 锚点跟着指针底下的表面走（指针压在元素自己身上也算）
+      const pick = d.pickModel(e.clientX, e.clientY);
+      if (pick) d.moveModelItem(gesture.drag.item, pick.hit);
       return;
     }
     if (gesture.rotating && prev) {
