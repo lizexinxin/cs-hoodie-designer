@@ -1,8 +1,8 @@
 import * as THREE from 'three';
 
 /**
- * 视口交互：点选 / 拖动元素、放置徽章、拖空白处旋转视角、滚轮与双指缩放，
- * 外加键盘（Esc 取消、Delete 删除）和把图片拖进窗口替换徽章。
+ * 视口交互：点选 / 拖动元素、放置队徽 / 队名 / 图片、拖空白处旋转视角、滚轮与双指缩放，
+ * 外加键盘（Esc 取消、Delete 删除）和把图片文件拖进窗口（加进自定义图片库，放在松手的位置）。
  * 正在进行的手势记在 d.gesture 上，主循环用它判断要不要暂停自动旋转。
  * 返回解绑函数。
  *
@@ -30,8 +30,8 @@ export function bindInteraction(d) {
       gesture.drag = { item: pick.item };
       return;
     }
-    if (d.placingTeam) {
-      if (pick) d.placeOnModel(d.placingTeam, pick.hit);
+    if (d.placing) {
+      if (pick) d.placeOnModel(d.placing, pick.hit);
       else d.toast('点在模型外面了，往卫衣上点');
       return;
     }
@@ -78,14 +78,14 @@ export function bindInteraction(d) {
     if (e.key === 'Delete' || e.key === 'Backspace') d.deleteSelected();
   }
 
-  /* 把图片拖进窗口 = 替换选中徽章的图 */
+  /* 把图片文件拖进窗口 = 加进自定义图片库。落在画布上时按松手的位置放到卫衣上（没对准卫衣就只是加进图片库） */
   function drop(e) {
     e.preventDefault();
     const f = e.dataTransfer.files[0];
     if (!f || !f.type.startsWith('image/')) return;
-    const sel = d.selected;
-    if (sel && sel.item.type === 'logo') d.uploadImage(sel.item.teamId, f);
-    else d.toast('请先在卫衣上点选一个徽章，再拖入图片替换它');
+    const r = el.getBoundingClientRect();
+    const onCanvas = e.clientX >= r.left && e.clientX < r.right && e.clientY >= r.top && e.clientY < r.bottom;
+    d.dropImage(f, onCanvas ? { x: e.clientX, y: e.clientY } : null);
   }
   function dragOver(e) { e.preventDefault(); }
 

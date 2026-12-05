@@ -79,14 +79,49 @@ body {
 .swatch.active { border-color: #4da3ff; box-shadow: 0 0 0 2px #4da3ff44; }
 input[type=color] { width: 34px; height: 30px; border: none; background: none; cursor: pointer; }
 
-.team-row {
-  display: flex; align-items: center; gap: 9px; padding: 6px 8px;
-  border-radius: 8px; margin-bottom: 4px; background: #1c1e25;
+/* 队徽库：固定高度的窗口，一屏最多 10 行，多了在里面滚动（窗口高度按 10 个行高 + 9 个行距算） */
+#teamList {
+  --row-h: 44px; --row-gap: 4px;
+  display: flex; flex-direction: column; gap: var(--row-gap);
+  max-height: calc(var(--row-h) * 10 + var(--row-gap) * 9);
+  overflow-y: auto; overscroll-behavior: contain;
+  padding-right: 4px;
 }
-.team-row img { width: 34px; height: 34px; border-radius: 6px; }
-.team-row .tname { flex: 1; font-size: 13px; min-width: 0; }
-.team-row .tname small { display: block; color: #7d828d; font-size: 10px; }
-.team-row button { padding: 4px 8px; font-size: 11px; border-radius: 6px; }
+#teamList::-webkit-scrollbar { width: 8px; }
+#teamList::-webkit-scrollbar-thumb { background: #33363f; border-radius: 4px; }
+.team-row {
+  display: flex; align-items: center; gap: 8px; padding: 0 6px; height: var(--row-h); flex: none;
+  border-radius: 8px; background: #1c1e25;
+}
+/* 缩略图垫一层中性灰棋盘格：队徽有深有浅，还有透明底 */
+.team-row img {
+  width: 32px; height: 32px; flex: none; object-fit: contain; border-radius: 6px;
+  background: repeating-conic-gradient(#8a8f98 0 25%, #7d828d 0 50%) 0 0 / 10px 10px;
+}
+.team-row .tname {
+  flex: 1; font-size: 12px; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.team-row button { padding: 4px 6px; font-size: 11px; border-radius: 6px; flex: none; min-width: 58px; }
+
+/* 自定义图片库：三列卡片，超过三行左右在里面滚动 */
+#imageGrid {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+  max-height: 300px; overflow-y: auto; overscroll-behavior: contain; margin-top: 8px; padding-right: 4px;
+}
+#imageGrid::-webkit-scrollbar { width: 8px; }
+#imageGrid::-webkit-scrollbar-thumb { background: #33363f; border-radius: 4px; }
+.img-card { background: #1c1e25; border-radius: 8px; padding: 6px; min-width: 0; }
+.img-card img {
+  width: 100%; height: 64px; object-fit: contain; display: block; border-radius: 5px;
+  background: repeating-conic-gradient(#8a8f98 0 25%, #7d828d 0 50%) 0 0 / 12px 12px;
+}
+.img-card .iname {
+  font-size: 10px; color: #aeb3bd; margin: 4px 2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.img-card .btnrow { margin-top: 0; }
+.img-card .btnrow .btn { flex: 1; padding: 4px 4px; font-size: 11px; }
 
 .ctrl label { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #aeb3bd; margin: 8px 0; }
 .ctrl input[type=range] { flex: 1; accent-color: #4da3ff; }

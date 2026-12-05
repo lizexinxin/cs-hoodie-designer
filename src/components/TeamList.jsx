@@ -1,55 +1,44 @@
-import { useRef } from 'react';
-import { TEAMS, badgeDataUrl } from '../core/teams.js';
 import { useApp } from '../state/store.js';
 
+/* 队徽行的两个放置入口：放队徽图 / 放队名（队名就是图片的文件名，放上去是一段可编辑的文字） */
+const ACTIONS = [['logo', '放图标'], ['teamName', '放队名']];
+
 export default function TeamList() {
-  const uploads = useApp(s => s.uploads);
-  const placingTeam = useApp(s => s.placingTeam);
+  const teams = useApp(s => s.teams);
+  const loadState = useApp(s => s.loadState);
+  const placing = useApp(s => s.placing);
   const setPlacing = useApp(s => s.setPlacing);
-  const uploadImage = useApp(s => s.uploadImage);
   const clearAll = useApp(s => s.clearAll);
 
-  // 「传图」共用一个隐藏的文件选择框，记下这次是给哪个战队传
-  const fileRef = useRef(null);
-  const uploadTarget = useRef(null);
-
-  const pickFile = teamId => {
-    uploadTarget.current = teamId;
-    fileRef.current.click();
-  };
-  const onFile = e => {
-    const file = e.target.files[0];
-    if (file && uploadTarget.current) uploadImage(uploadTarget.current, file);
-    e.target.value = '';   // 同一个文件再选一次也要触发 change
-  };
-
+  // 清单是个固定高度的窗口：一屏最多 10 行，多了在里面滚动（高度写在 styles.css 的 #teamList）
   return (
     <>
       <div id="teamList">
-        {TEAMS.map(t => {
-          const placing = placingTeam === t.id;
-          return (
-            <div className="team-row" key={t.id}>
-              <img alt="" src={(uploads[t.id] && uploads[t.id].data) || badgeDataUrl(t)} />
-              <div className="tname">{t.name}<small>{t.id}</small></div>
-              <button className={'btn' + (placing ? ' primary' : '')} data-act="place" data-team={t.id}
-                onClick={() => setPlacing(placing ? null : t.id)}>
-                {placing ? '点击卫衣…' : '放置'}
-              </button>
-              <button className="btn" title="上传该战队的官方 logo PNG（透明底最佳）" onClick={() => pickFile(t.id)}>
-                传图
-              </button>
-            </div>
-          );
-        })}
+        {!teams.length && loadState !== 'loading' && (
+          <div className="tips">队徽库里还没有战队：把 logo 图放进 public/images/logo_team/ 后刷新页面。</div>
+        )}
+        {teams.map(t => (
+          <div className="team-row" key={t.id}>
+            <img alt="" src={t.thumb} />
+            <div className="tname" title={t.name}>{t.name}</div>
+            {ACTIONS.map(([kind, label]) => {
+              const active = placing?.kind === kind && placing.id === t.id;
+              return (
+                <button key={kind} className={'btn' + (active ? ' primary' : '')} data-act="place" data-kind={kind} data-team={t.id}
+                  onClick={() => setPlacing({ kind, id: t.id })}>
+                  {active ? '放置中' : label}
+                </button>
+              );
+            })}
+          </div>
+        ))}
       </div>
       <div className="btnrow">
         <button className="btn" id="btnClearZones"
-          onClick={() => { if (window.confirm('清空所有印花（徽章和文字）？')) clearAll(); }}>
+          onClick={() => { if (window.confirm('清空所有印花（徽章、图片和文字）？')) clearAll(); }}>
           清空全部图案
         </button>
       </div>
-      <input ref={fileRef} type="file" accept="image/*" hidden onChange={onFile} />
     </>
   );
 }

@@ -1,6 +1,7 @@
 /*
  * 设计数据：衣色 + 4 个印花区，每个区是一组按图层顺序排列的元素。
- *   logo  { type:'logo', teamId, scale, rot, flip, zone, point, normal }
+ *   logo  { type:'logo', teamId, scale, rot, flip, zone, point, normal }      队徽库里的战队
+ *   image { type:'image', imgId, scale, rot, flip, zone, point, normal }      自定义图片，imgId 对应图片库里的条目（随存档存在 images 里）
  *   text  { type:'text', text, size, scale, rot, color, stroke, zone, point, normal }
  * point / normal 是元素在模型上的锚点和表面法线（世界坐标，见 engine/painter.js），
  * zone 是按法线归的印花区。

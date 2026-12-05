@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
-import { teamById, badgeCanvas } from '../core/teams.js';
+import { teamById, loadTeams, logoUrl, currentTeamId, presetTeams } from '../core/teams.js';
 import { ZONE_KEYS, createDesign } from '../core/design.js';
 import { PRESETS, PRESET_LIST } from '../core/presets.js';
 import { loadSave, saveDesign } from '../core/storage.js';
@@ -11,6 +11,7 @@ import { buildSurface } from './surface.js';
 import { TexturePainter } from './painter.js';
 import { createStudio } from './studio.js';
 import { bindInteraction } from './interaction.js';
+import { blankImage, missingBadge, logoCanvas, thumbUrl, imageFromFile, imageFromData } from './images.js';
 
 export const VIEW_PRESETS = {
   front: { az: 0, pol: 1.30 },
@@ -23,6 +24,8 @@ const SAVE_DELAY = 350;   // 停止修改这么久后写 localStorage
 /* 预设排版的坐标空间：一块虚拟的印花区贴图，单位是它的像素。预设里元素的位置（x / y）、
    默认徽章宽度（210px）、字号都按它来定，套到模型上时等比铺到正 / 背面（见 zoneMap） */
 const ZONE_CFG = { front: { W: 1024, H: 1520 }, back: { W: 1024, H: 1520 } };
+/* 单独放置的队名的默认宽度 / 字号范围，宽度是印花区像素（和默认徽章的 210 同一个单位），见 nameSize() */
+const NAME_WIDTH = 300, NAME_SIZE_MIN = 30, NAME_SIZE_MAX = 72;
 
 /* 按表面法线判断落在哪个印花区 */
 export function zoneByNormal(n) {
@@ -43,7 +46,7 @@ export function zoneByNormal(n) {
  *   { type: 'toast', message }   提示一条消息
  * React 侧（state/store.js）据此把可见状态投影成 React state。
  *
- * 卫衣是 model/ 里的真实模型，队徽 / 文字由纹理画笔画进它自己的 UV 贴图（painter.js）。
+ * 卫衣是 model/ 里的真实模型，队徽 / 自定义图片 / 文字由纹理画笔画进它自己的 UV 贴图（painter.js）。
  * 模型是异步加载的，就绪之前（loadState 不是 'ready'）场景里只有摄影棚：
  * 设计操作一律提示并忽略，也不写存档——设计要等模型就绪后才读档，不能拿空设计把存档覆盖掉。
  */
@@ -56,9 +59,11 @@ export class HoodieDesigner {
     this.loadState = 'loading';  // 'loading' 模型加载中 | 'ready' 可以设计 | 'error' 没有可用模型（原因在 loadError）
     this.loadError = null;
     this.selected = null;        // { zone, item }
-    this.placingTeam = null;     // 放置模式中的队伍 id
+    this.placing = null;         // 放置模式中要放的东西：{ kind: 'logo' | 'teamName' | 'image', id }，见 setPlacing
     this.autoRotate = true;
-    this.uploads = {};           // teamId -> { data, img }
+    this.teams = [];             // 队徽库：[{ id, name, file, thumb }]，loadTeamLibrary() 填
+    this.logos = new Map();      // 战队 id → 裁好边的队徽图（画笔用）
+    this.images = {};            // 自定义图片库：图片 id → { name, data, img, thumb }
     this.gesture = { drag: null, rotating: false, pinch: null };   // 视口里正在进行的手势
 
     /* 相机：自写轨道，带阻尼（t* 是目标值） */
@@ -112,7 +117,10 @@ export class HoodieDesigner {
 
   async init() {
     try {
+      const library = this.loadTeamLibrary();   // 队徽库（清单 + 各队的图）与模型并行加载
       const ok = await this.loadDetectedModel();
+      if (this._disposed) return;
+      await library;                            // 队徽都备齐了再读档 / 排默认版式，第一帧画出来的就是正式的队徽
       if (this._disposed) return;
       if (ok) {
         const hadSave = this.restoreSave();
@@ -236,8 +244,22 @@ export class HoodieDesigner {
     this.scene.add(root);
     this.modelRoot = root;
     this.surface = buildSurface(this.modelMeshes, new THREE.Box3().setFromObject(root));
-    this.painter = new TexturePainter(this.renderer, this.surface, id => this.resolveImg(id));
+    this.painter = new TexturePainter(this.renderer, this.surface, item => this.resolveImg(item));
     this.painter.contrast = contrastFor(this.design.color);
+  }
+
+  /* 读队徽库：清单里的每支战队配上裁好边的 logo 图（画笔用）和缩略图（界面用）。
+     图读不出来的战队照样列出来——画笔给它占位徽章，缩略图还指向原文件 */
+  async loadTeamLibrary() {
+    const list = await loadTeams();
+    const logos = new Map();
+    const teams = await Promise.all(list.map(async t => {
+      const c = await logoCanvas(logoUrl(t));
+      if (c) logos.set(t.id, c);
+      return { ...t, thumb: c ? thumbUrl(c) : logoUrl(t) };
+    }));
+    this.logos = logos;
+    this.teams = teams;   // 换成新的数组：界面靠引用变化才知道清单到了
   }
 
   /* 把加载了却用不了的模型从场景里拿掉 */
@@ -373,10 +395,18 @@ export class HoodieDesigner {
 
   /* ========== 贴图 ========== */
 
-  resolveImg(teamId) {
-    const up = this.uploads[teamId];
-    if (up && up.img) return up.img;
-    return badgeCanvas(teamById(teamId));
+  /* 元素要画的图：队徽取裁好边的 logo 文件（找不到战队时是占位徽章），
+     自定义图片取图片库里的（还没解码完时是全透明的占位图，解码完由 pictureReady() 重画） */
+  resolveImg(item) {
+    if (item.type === 'logo') return this.logos.get(item.teamId) || missingBadge(item.teamId);
+    return this.images[item.imgId]?.img || blankImage();
+  }
+
+  /* 一张图（图源编号见 painter.picKey()）备好了：让画笔丢掉它的旧位图，把用到它的元素重画一遍 */
+  pictureReady(key) {
+    if (!this.painter) return;
+    this.painter.invalidate(key);
+    this.painter.repaintWhere(it => this.painter.picKey(it) === key);
   }
 
   refreshAllZones() {
@@ -424,24 +454,49 @@ export class HoodieDesigner {
     this.notify();
   }
 
-  /* 进入 / 退出放置模式：下一步点在卫衣上的位置就是落点 */
-  setPlacing(teamId) {
-    if (teamId && this.notReady()) return;
-    this.placingTeam = teamId;
+  /* 进入 / 退出放置模式：下一步点在卫衣上的位置就是落点。
+     what 是 { kind: 'logo' | 'teamName' | 'image', id }（id 是战队 id 或图片 id）；对同一个再点一次是取消 */
+  setPlacing(what) {
+    if (what && this.notReady()) return;
+    const cur = this.placing;
+    this.placing = what && !(cur && cur.kind === what.kind && cur.id === what.id) ? what : null;
     this.notify();
   }
 
+  /* 放置模式提示里对要放的东西的叫法：「G2」的队徽 / 「G2」的队名 / 图片「我的图」 */
+  placingLabel({ kind, id }) {
+    if (kind === 'image') return `图片「${this.images[id]?.name || ''}」`;
+    return `「${teamById(id)?.name || id}」的${kind === 'teamName' ? '队名' : '队徽'}`;
+  }
+
+  /* 单独放置的队名用多大的字号：宽度按 NAME_WIDTH 个印花区像素算（文字位图的宽 = 字号 × 1.45 × 宽高比），
+     再夹进 [MIN, MAX]——短的队名不至于撑得很高，长的也不至于小到看不清 */
+  nameSize(text) {
+    return Math.round(THREE.MathUtils.clamp(NAME_WIDTH / (1.45 * this.painter.textAspect(text)), NAME_SIZE_MIN, NAME_SIZE_MAX));
+  }
+
   /* hit 是 pickModel() 返回的表面命中 */
-  placeOnModel(teamId, hit) {
+  placeOnModel(what, hit) {
     const zoneKey = zoneByNormal(hit.normal);
-    const item = { type: 'logo', teamId, scale: 1, rot: 0, flip: false, zone: zoneKey,
-      point: hit.point.toArray(), normal: hit.normal.toArray() };
+    const placed = { zone: zoneKey, point: hit.point.toArray(), normal: hit.normal.toArray() };
+    let item;
+    if (what.kind === 'image') {
+      if (!this.images[what.id]) return;
+      item = { type: 'image', imgId: what.id, scale: 1, rot: 0, flip: false, ...placed };
+    } else if (what.kind === 'teamName') {
+      const t = teamById(what.id);
+      if (!t) return;
+      // 队名就是一段普通的文字元素：放上之后照常改内容 / 颜色 / 描边
+      item = { type: 'text', text: t.name, size: this.nameSize(t.name), scale: 1, rot: 0, color: 'auto', stroke: false, ...placed };
+    } else {
+      item = { type: 'logo', teamId: what.id, scale: 1, rot: 0, flip: false, ...placed };
+    }
     this.design.zones[zoneKey].items.push(item);
     this.setPlacing(null);
     this.syncPainter();
     this.select(zoneKey, item);
     this.commit();
-    this.toast(`已放置 ${teamById(teamId).name}，拖动可调整位置`);
+    this.toast(`已放置${this.placingLabel(what)}，拖动可调整位置`);
   }
 
   /* 拖动元素：锚点跟着指针底下的表面走。拖到别的区（比如从正面拖到袖子）时归属也跟着改 */
@@ -488,14 +543,21 @@ export class HoodieDesigner {
     this.commit();
   }
 
+  /* 从设计里拿掉一个元素：贴图上它的图案和选中框一起清掉。之后要 syncPainter() */
+  removeItem(item) {
+    const arr = this.design.zones[item.zone]?.items;
+    if (arr) arr.splice(arr.indexOf(item), 1);
+    if (this.selected?.item === item) {
+      this.selected = null;
+      this.painter.selected = null;
+    }
+    this.painter.dropItem(item);
+  }
+
   deleteSelected() {
     const sel = this.selected;
     if (!sel) return;
-    const arr = this.design.zones[sel.zone].items;
-    arr.splice(arr.indexOf(sel.item), 1);
-    this.selected = null;
-    this.painter.selected = null;
-    this.painter.dropItem(sel.item);
+    this.removeItem(sel.item);
     this.syncPainter();
     this.commit();
   }
@@ -543,6 +605,7 @@ export class HoodieDesigner {
     if (this.notReady()) return;
     const make = PRESETS[key];
     if (!make) return;
+    if (!presetTeams().length) { this.toast('队徽库里没有战队，没法套用预设'); return; }
     this.placePreset(make());
     this.commit();
     const name = PRESET_LIST.find(p => p.key === key)?.name || key;
@@ -558,43 +621,70 @@ export class HoodieDesigner {
     this.commit();
   }
 
-  /* ========== 队徽上传图 ========== */
+  /* ========== 自定义图片 ========== */
 
-  /* 读取图片文件并设为该战队的队徽图，resolve(true) 表示成功 */
-  uploadImage(teamId, file) {
-    return new Promise(resolve => {
-      const r = new FileReader();
-      r.onload = () => {
-        const img = new Image();
-        img.onload = () => { this.setUpload(teamId, r.result, img); resolve(true); };
-        img.onerror = () => resolve(false);
-        img.src = r.result;
-      };
-      r.onerror = () => resolve(false);
-      r.readAsDataURL(file);
-    });
+  /* 卫衣上有几处元素用到了图片库里的这张图（界面上删图前提示用） */
+  imageUsage(id) {
+    return this.modelItems().filter(it => it.type === 'image' && it.imgId === id).length;
   }
 
-  setUpload(teamId, data, img) {
-    if (this.notReady()) return;
-    this.uploads = { ...this.uploads, [teamId]: { data, img } };
-    this.painter.invalidateLogo(teamId);
-    this.painter.repaintWhere(it => it.type === 'logo' && it.teamId === teamId);
+  /* 往图片库里加一个图片文件，resolve 新条目的 id；读不了、或本地存档放不下时 resolve null */
+  async addImage(file) {
+    if (this.notReady()) return null;
+    const entry = await imageFromFile(file);
+    if (this._disposed) return null;
+    if (!entry) { this.toast(`「${file.name}」读不出来，换一张图片试试`); return null; }
+    const id = 'img' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const images = { ...this.images, [id]: entry };
+    this.images = images;
+    // 马上试写一次存档：图片是跟着存档存在浏览器本地的，放不下就不收这张图，免得用户以为已经存下了
+    if (!this.save()) {
+      delete images[id];
+      this.toast('浏览器本地存储放不下这张图片：换一张小一点的，或者先删掉几张已添加的图片');
+      return null;
+    }
+    this.notify();
+    return id;
+  }
+
+  /* 从图片库里删掉一张图，卫衣上用到它的元素一起删掉 */
+  removeImage(id) {
+    if (!this.images[id]) return;
+    for (const it of this.modelItems()) {
+      if (it.type === 'image' && it.imgId === id) this.removeItem(it);
+    }
+    if (this.placing?.kind === 'image' && this.placing.id === id) this.placing = null;
+    const images = { ...this.images };
+    delete images[id];
+    this.images = images;
+    this.syncPainter();
     this.commit();
-    this.toast(`已替换 ${teamById(teamId).name} 的队徽图`);
+  }
+
+  /* 图片文件拖进窗口：加进图片库，并放在松手的位置（at 是视口里的屏幕坐标；没给就只是加进图片库） */
+  async dropImage(file, at) {
+    if (this.notReady()) return;
+    // 先按松手的位置算好落点：读图要等一会儿，这期间卫衣可能还在自动转
+    const hit = at ? this.pickModel(at.x, at.y)?.hit : null;
+    const id = await this.addImage(file);
+    if (!id || this._disposed) return;
+    if (hit) this.placeOnModel({ kind: 'image', id }, hit);
+    else this.toast('图片已添加，点图片卡片上的「放置」放到卫衣上');
   }
 
   /* ========== 存档 / 读档 ========== */
 
+  /* 写一次存档；本地空间不够（图片太大）返回 false */
   save() {
     this._saveTimer = null;
     // 模型没就绪时设计还没读档，写出去会把存档覆盖成空的
-    if (this._disposed || this.loadState !== 'ready') return;
-    const uploads = {};
-    for (const k in this.uploads) uploads[k] = this.uploads[k].data;
+    if (this._disposed || this.loadState !== 'ready') return true;
+    const images = {};
+    for (const k in this.images) images[k] = { name: this.images[k].name, data: this.images[k].data };
     // mode 固定是 'model'：更早的内置模型存档没有这个值，读档时靠它区分（见 restoreSave）
-    const ok = saveDesign({ v: 2, mode: 'model', color: this.design.color, zones: this.design.zones, uploads });
+    const ok = saveDesign({ v: 3, mode: 'model', color: this.design.color, zones: this.design.zones, images });
     if (!ok) this.toast('本地存档空间不足（图片太大），设计仍可用但不会自动保存');
+    return ok;
   }
 
   /* 读档，返回是否读到了可用存档（格式见 core/storage.js） */
@@ -605,12 +695,24 @@ export class HoodieDesigner {
       this.toast('本地存档来自旧版的内置模型，没法搬到真实模型上，已换成默认排版');
       return false;
     }
-    if (!(data && (data.v === 1 || data.v === 2))) return false;
+    if (!(data && (data.v === 1 || data.v === 2 || data.v === 3))) return false;
+
+    // 自定义图片库：数据先登记上（下面筛元素要用），图等解码完再补
+    const savedImages = data.images || {};
+    this.images = {};
+    for (const id in savedImages) this.images[id] = { ...savedImages[id] };
 
     this.design.color = data.color || this.design.color;
     for (const k of ZONE_KEYS) {
-      this.design.zones[k].items = (data.zones?.[k]?.items || []).filter(it =>
-        it && (it.type === 'text' ? it.text : it.teamId) && it.point);
+      this.design.zones[k].items = [];
+      for (const it of data.zones?.[k]?.items || []) {
+        if (!it || !it.point) continue;
+        if (it.type === 'text') { if (!it.text) continue; }
+        else if (it.type === 'image') { if (!this.images[it.imgId]) continue; }   // 图已经不在图片库里，这个元素也画不出来
+        else if (it.type === 'logo' && it.teamId) it.teamId = currentTeamId(it.teamId);   // 旧存档里的小写 id 换成现在的文件名
+        else continue;
+        this.design.zones[k].items.push(it);
+      }
     }
     this.painter.contrast = contrastFor(this.design.color);
     for (const k of ZONE_KEYS) {
@@ -621,18 +723,15 @@ export class HoodieDesigner {
     }
     this.refreshAllZones();
 
-    // 上传过的队徽图：数据先登记上（缩略图立即可用），图片都解码完再整体重绘一遍
-    const ups = data.uploads || {};
-    const ids = Object.keys(ups);
-    if (!ids.length) return true;
-    let pending = ids.length;
-    const done = () => { if (--pending === 0 && !this._disposed) this.setColor(this.design.color); };
-    this.uploads = { ...this.uploads };
-    for (const id of ids) {
-      const img = new Image();
-      img.onload = img.onerror = done;
-      img.src = ups[id];
-      this.uploads[id] = { data: ups[id], img };
+    // 自定义图片逐张解码：解码完一张就把它在卫衣上的元素重画一遍；存档里坏掉的图连同用到它的元素一起拿掉
+    for (const id in savedImages) {
+      imageFromData(savedImages[id]).then(entry => {
+        if (this._disposed) return;
+        if (!entry) { this.removeImage(id); return; }
+        this.images = { ...this.images, [id]: entry };
+        this.pictureReady(this.painter.picKey({ type: 'image', imgId: id }));
+        this.notify();
+      });
     }
     return true;
   }

@@ -7,10 +7,11 @@ const visibleState = d => ({
   loadState: d.loadState,
   loadError: d.loadError,
   color: d.design.color,
+  teams: d.teams,
   selected: d.selected,
-  placingTeam: d.placingTeam,
+  placing: d.placing,
   autoRotate: d.autoRotate,
-  uploads: d.uploads,
+  images: d.images,
 });
 
 export const useApp = create((set, get) => ({
@@ -18,10 +19,11 @@ export const useApp = create((set, get) => ({
   loadState: 'loading',   // 'loading' 模型加载中 | 'ready' 可以设计 | 'error' 没有可用模型
   loadError: null,        // loadState 为 'error' 时的原因
   color: DEFAULT_COLOR,
+  teams: [],              // 队徽库：[{ id, name, file, thumb }]
   selected: null,
-  placingTeam: null,
+  placing: null,          // 放置模式：{ kind: 'logo' | 'teamName' | 'image', id }
   autoRotate: true,
-  uploads: {},
+  images: {},             // 自定义图片库：图片 id → { name, data, img, thumb }
   toast: null,        // { id, message }
 
   /* 视口挂载引擎后调用：登记引擎，订阅它的变更并投影成 React state。返回取消订阅函数 */
@@ -34,12 +36,12 @@ export const useApp = create((set, get) => ({
     });
   },
   detach() {
-    set({ designer: null, selected: null, placingTeam: null });
+    set({ designer: null, selected: null, placing: null });
   },
 
   /* 以下动作都转给引擎；引擎还没挂载（或已卸载）时忽略 */
   setColor: hex => get().designer?.setColor(hex),
-  setPlacing: teamId => get().designer?.setPlacing(teamId),
+  setPlacing: what => get().designer?.setPlacing(what),
   updateSelected: patch => get().designer?.updateSelected(patch),
   reorder: delta => get().designer?.reorder(delta),
   deleteSelected: () => get().designer?.deleteSelected(),
@@ -49,7 +51,8 @@ export const useApp = create((set, get) => ({
   setView: name => get().designer?.setView(name),
   setAutoRotate: on => get().designer?.setAutoRotate(on),
   exportView: az => get().designer?.exportView(az),
-  uploadImage: (teamId, file) => get().designer?.uploadImage(teamId, file),
+  addImages: files => Promise.all([...files].map(f => get().designer?.addImage(f))),
+  removeImage: id => get().designer?.removeImage(id),
 
   /* 纯界面提示，不经引擎 */
   showToast: message => set(s => ({ toast: { id: (s.toast?.id || 0) + 1, message } })),

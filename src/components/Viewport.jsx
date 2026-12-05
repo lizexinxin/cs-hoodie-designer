@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import { HoodieDesigner } from '../engine/designer.js';
-import { teamById } from '../core/teams.js';
 import { useApp } from '../state/store.js';
 
 const VIEWS = [['front', '正面'], ['back', '背面'], ['left', '左袖'], ['right', '右袖']];
@@ -23,14 +22,15 @@ export default function Viewport() {
     };
   }, [attach, detach]);
 
-  const placingTeam = useApp(s => s.placingTeam);
-  const placingName = placingTeam && teamById(placingTeam).name;
+  const placing = useApp(s => s.placing);
+  const designer = useApp(s => s.designer);
+  const placingLabel = placing && designer?.placingLabel(placing);
 
   // 画布由引擎创建并挂在这个节点上；下面的浮层才是 React 渲染的
   return (
-    <div id="viewport" ref={containerRef} className={placingName ? 'placing' : undefined}>
-      <div id="hint" className={placingName ? 'show' : undefined}>
-        {placingName ? `在卫衣上点击放置 ${placingName}（Esc 取消）` : ''}
+    <div id="viewport" ref={containerRef} className={placingLabel ? 'placing' : undefined}>
+      <div id="hint" className={placingLabel ? 'show' : undefined}>
+        {placingLabel ? `在卫衣上点击放置${placingLabel}（Esc 取消）` : ''}
       </div>
       <ViewButtons />
       <LoadState />

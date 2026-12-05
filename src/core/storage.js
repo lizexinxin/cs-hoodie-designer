@@ -1,7 +1,8 @@
 /*
  * 存档（localStorage 自动保存）。
- * 键名和 v2 格式不变：真实模型的旧存档可以直接读取；更早的内置模型存档（元素没有锚点）读不了，
- * 设计器会改用默认排版（见 engine/designer.js 的 restoreSave）。
+ * 键名不变：v3 在 v2 的基础上多了自定义图片库（images）和图片元素（type 'image'），v1 / v2 的存档照样能读
+ * （更早的队伍 id 会被换成现在的文件名，见 teams.js 的 currentTeamId）。
+ * 更早的内置模型存档（元素没有锚点）读不了，设计器会改用默认排版（见 engine/designer.js 的 restoreSave）。
  */
 const SAVE_KEY = 'hoodie-cs-designer-v1';
 

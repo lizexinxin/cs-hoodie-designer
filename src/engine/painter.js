@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 
 const TEX_FONT = 256;          // 文字先按这个字号渲染成位图，再投到贴图上
+const TEX_FONT_SPEC = `900 ${TEX_FONT}px "Arial Black", Impact, "PingFang SC", sans-serif`;
+const TEX_PAD_X = 0.47;        // 文字位图左右合计留的边（字号的倍数）
+const TEX_LINE_H = 1.45;       // 文字位图的行高（字号的倍数）
+const PIC_BOX = 210;           // 队徽 / 自定义图片装进的方框边长（印花区像素；scale = 1 时）
 const MAX_OVERLAY = 4096;      // 叠加层边长上限；实际跟材质底色贴图同尺寸（取 2 的幂）
 const DEFAULT_OVERLAY = 1024;  // 材质没有贴图时的叠加层边长
 const TILE = 64;               // 脏区按 tile 记：叠加层上 64×64 纹素
@@ -77,7 +81,7 @@ export class TexturePainter {
   /**
    * @param renderer   用来上传贴图
    * @param surface    buildSurface() 的返回值
-   * @param resolveImg teamId → 队徽图（canvas 或 img）
+   * @param resolveImg 元素 → 要画的图（canvas 或 img）：队徽 / 自定义图片的图源
    */
   constructor(renderer, surface, resolveImg) {
     this.renderer = renderer;
@@ -102,7 +106,7 @@ export class TexturePainter {
     this.tileStamp = new Uint32Array(0);
     this.touched = new Uint8Array(0);   // 自上次整张上传以来传过显卡的 tile（整体重画时这些都要重传）
     this.imgCache = new Map();
-    this.logoVersion = {};       // teamId → 队徽图版本号（换图后 +1，让缓存失效）
+    this.picVersion = {};        // 图源编号 → 版本号（图加载完 / 换了图后 +1，让缓存失效），编号见 picKey()
     this.uniforms = new Map();   // 材质 → 着色器里的叠加层贴图 uniform
     this.contrast = '#FFFFFF';   // 文字的自动对比色（深色衣用白，浅色衣用深灰）
     this.selected = null;        // 选中框画在这个元素上
@@ -257,29 +261,32 @@ export class TexturePainter {
 
   /* ========== 元素的位图 ========== */
 
-  /* 元素的 RGBA 像素图（缓存）：队徽取队徽图，文字先渲染成位图 */
+  /* 图片类元素（队徽 / 自定义图片）的图源编号：'logo:<战队 id>' 或 'image:<图片 id>'。
+     位图缓存和换图版本号都按它分：同一个队徽放了多处，只采样一次 */
+  picKey(item) {
+    return item.type + ':' + (item.teamId ?? item.imgId);
+  }
+
+  /* 元素的 RGBA 像素图（缓存）：队徽 / 自定义图片取图片库里的图，文字先渲染成位图 */
   image(item) {
     let key;
-    if (item.type === 'logo') key = 'logo:' + item.teamId + ':' + (this.logoVersion[item.teamId] || 0);
-    else key = 'text:' + [item.text, item.color, item.stroke ? 1 : 0, this.contrast].join('|');
+    if (item.type === 'text') key = 'text:' + [item.text, item.color, item.stroke ? 1 : 0, this.contrast].join('|');
+    else key = this.picKey(item) + ':' + (this.picVersion[this.picKey(item)] || 0);
     let img = this.imgCache.get(key);
     if (!img) {
       if (this.imgCache.size >= MAX_IMG_CACHE) this.imgCache.clear();
-      img = item.type === 'logo' ? pixelsOf(this.resolveImg(item.teamId), 1024) : this.renderText(item);
+      img = item.type === 'text' ? this.renderText(item) : pixelsOf(this.resolveImg(item), 1024);
       this.imgCache.set(key, img);
     }
     return img;
   }
 
   renderText(item) {
-    const font = `900 ${TEX_FONT}px "Arial Black", Impact, "PingFang SC", sans-serif`;
-    const meas = document.createElement('canvas').getContext('2d');
-    meas.font = font;
     const c = document.createElement('canvas');
-    c.width = Math.max(Math.ceil(meas.measureText(item.text).width) + TEX_FONT * 0.47, 64);
-    c.height = Math.ceil(TEX_FONT * 1.45);
+    c.width = Math.max(Math.ceil(this.measureText(item.text).width + TEX_FONT * TEX_PAD_X), 64);
+    c.height = Math.ceil(TEX_FONT * TEX_LINE_H);
     const g = c.getContext('2d', { willReadFrequently: true });
-    g.font = font;
+    g.font = TEX_FONT_SPEC;
     g.textAlign = 'center'; g.textBaseline = 'middle';
     if (item.stroke) {
       g.lineWidth = TEX_FONT * 0.10; g.lineJoin = 'round';
@@ -291,11 +298,24 @@ export class TexturePainter {
     return { data: g.getImageData(0, 0, c.width, c.height).data, w: c.width, h: c.height };
   }
 
-  /* 队徽换了图：让它的像素图缓存失效 */
-  invalidateLogo(teamId) {
-    const old = this.logoVersion[teamId] || 0;
-    this.imgCache.delete('logo:' + teamId + ':' + old);
-    this.logoVersion[teamId] = old + 1;
+  /* 一段文字渲染成位图后的宽度（TEX_FONT 字号下，含左右留的边） */
+  measureText(text) {
+    const g = this._meas || (this._meas = document.createElement('canvas').getContext('2d'));
+    g.font = TEX_FONT_SPEC;
+    return g.measureText(text);
+  }
+
+  /* 文字位图的宽高比（与 renderText 同一套版式）。文字元素的宽度 = 字号 × scale × TEX_LINE_H × 这个值，
+     给外部按目标宽度定字号用 */
+  textAspect(text) {
+    return (this.measureText(text).width + TEX_FONT * TEX_PAD_X) / Math.ceil(TEX_FONT * TEX_LINE_H);
+  }
+
+  /* 一张图换了内容（加载完 / 被替换）：让它的像素图缓存失效，之后要重画用到它的元素 */
+  invalidate(key) {
+    const old = this.picVersion[key] || 0;
+    this.imgCache.delete(key + ':' + old);
+    this.picVersion[key] = old + 1;
   }
 
   /* ========== 投影 ========== */
@@ -303,10 +323,13 @@ export class TexturePainter {
   /* 元素的投影框（模型单位）：锚点、投影轴 ax/ay/az、right（水平）与 up（图案的上方向）、图案宽高 */
   frame(item, img) {
     const sel = this.showSelection && this.selected === item;
-    /* 队徽按宽度定尺寸（210px 是印花区里的默认徽章宽度）；文字按字号定尺寸（位图高度 = 1.45 倍字号） */
+    /* 队徽 / 自定义图片装进边长 210 × scale 的方框（210px 是印花区里的默认徽章宽度），长宽比不变；
+       文字按字号定尺寸（位图高度 = 1.45 倍字号） */
     const unit = this.unit;
-    const h = item.type === 'logo' ? 210 * item.scale * unit * img.h / img.w : item.size * item.scale * 1.45 * unit;
-    const w = item.type === 'logo' ? 210 * item.scale * unit : h * img.w / img.h;
+    const pic = item.type !== 'text';
+    const box = PIC_BOX * item.scale * unit;
+    const h = pic ? box * Math.min(1, img.h / img.w) : item.size * item.scale * TEX_LINE_H * unit;
+    const w = pic ? box * Math.min(1, img.w / img.h) : h * img.w / img.h;
     const [px, py, pz] = item.point;
     const [nx, ny, nz] = item.normal;
     /* 投影轴：表面法线，但把竖直分量压掉七成——印花是给人正面看的，
