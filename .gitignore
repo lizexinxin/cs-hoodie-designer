@@ -7,3 +7,6 @@ model/*.png
 model/*.jpg
 model/*.jpeg
 model/*.ktx2
+# 随仓库提交的模型
+!model/classic_blank_hoodie.glb
+!model/classic_black_flame_hoodie.glb

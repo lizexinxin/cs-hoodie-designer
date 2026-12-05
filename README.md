@@ -20,7 +20,8 @@
 
 ## 使用真实 3D 模型（可选）
 
-在 `model/` 文件夹放入卫衣 GLB/GLTF 模型（见 `model/README.md`），刷新后设计器自动切换到**真实模型模式**：
+仓库自带两个卫衣模型（`model/classic_blank_hoodie.glb`、`model/classic_black_flame_hoodie.glb`），克隆后直接处于**真实模型模式**；
+也可以在 `model/` 文件夹放入自己的 GLB/GLTF 模型（见 `model/README.md`），刷新后自动切换：
 模型作为印花基底，队徽/文字以贴花（DecalGeometry）方式投影到模型表面，支持同样的拖拽/缩放/旋转/预设/导出。
 删除模型文件即回到内置程序化模型。Sketchfab（免费注册）搜索 "hoodie" 并筛选 Downloadable 可下到高质量模型。
 
