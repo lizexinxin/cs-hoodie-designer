@@ -6,10 +6,13 @@
 
 需要 Node.js 22.12+（20.19+ 的 20.x 也可以）和 npm。
 
-- 方式一：双击 `start.command`（macOS，首次会自动 `npm install`，然后起开发服务器并打开浏览器）
-- 方式二：本目录下执行 `npm install` → `npm run dev`，打开终端里打印的地址（默认 http://localhost:8636）
+```sh
+npm install
+npm run dev     # 打开终端里打印的地址，默认 http://localhost:8636
+```
 
 > 必须通过 http 访问（ES Module 限制）。依赖装进 `node_modules/` 之后，运行和构建都不需要外网。
+> 想在启动时自动打开浏览器，用 `npm run dev -- --open`。
 
 ## 构建 / 部署
 
@@ -44,7 +47,8 @@ npm run preview   # 本地起服务验证 dist/
 ├── vite.config.js          Vite 配置（含 model/ 清单插件）
 ├── public/                 原样拷贝进产物的静态资源
 │   ├── model/              卫衣 GLB / GLTF 模型，放进来即生效
-│   └── draco/              Draco 解码器（压缩过的 GLTF 要用），来自 three.js
+│   ├── draco/              Draco 解码器（压缩过的 GLTF 要用），来自 three.js
+│   └── images/             模型多角度效果图（说明用，页面不引用）
 └── src/
     ├── core/               与渲染无关的纯逻辑：战队数据、预设、设计数据、存档
     ├── engine/             three.js 引擎 HoodieDesigner：场景、程序化卫衣、贴花、拾取、导出
