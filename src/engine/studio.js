@@ -12,6 +12,12 @@ export function createStudio(container) {
   renderer.toneMappingExposure = 1.02;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  /* 着色器编译失败时 three.js 默认只往控制台报错，画面上表现为整个材质消失。写进标题，一眼能发现 */
+  renderer.debug.onShaderError = (gl, program, vs, fs) => {
+    const log = gl.getShaderInfoLog(vs) || gl.getShaderInfoLog(fs) || gl.getProgramInfoLog(program) || '';
+    console.error('着色器编译失败', log);
+    document.title = 'SHADER ERR ' + log.slice(0, 160);
+  };
   container.appendChild(renderer.domElement);
 
   const scene = new THREE.Scene();

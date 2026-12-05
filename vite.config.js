@@ -5,8 +5,12 @@ import react from '@vitejs/plugin-react';
 
 const MODEL_DIR = fileURLToPath(new URL('./public/model', import.meta.url));
 
+/* 仓库自带的模型。多个模型同时存在时先排自己放进来的（放进来就该生效，不用管文件名），
+   自带的排在后面，其中白色卫衣优先——它才是设计器默认用的那一个 */
+const BUNDLED_MODELS = ['classic_blank_hoodie.glb', 'classic_black_flame_hoodie.glb'];
+
 /**
- * 生成 model/ 的文件清单（只列 GLB/GLTF，按文件名排序）。
+ * 生成 model/ 的文件清单（只列 GLB/GLTF，顺序见 BUNDLED_MODELS，取第一个）。
  * 静态托管没有目录列表，清单不能靠页面运行时去扫目录：
  * - dev：中间件每次请求实时扫描，往 model/ 放好文件刷新页面即可切换模型
  * - build：把清单作为静态资源写进 dist/model/manifest.json
@@ -14,7 +18,10 @@ const MODEL_DIR = fileURLToPath(new URL('./public/model', import.meta.url));
 function modelManifest() {
   const scan = () => {
     try {
-      return readdirSync(MODEL_DIR).filter(f => /\.(glb|gltf)$/i.test(f)).sort();
+      const rank = f => Math.max(0, BUNDLED_MODELS.indexOf(f) + 1);
+      return readdirSync(MODEL_DIR)
+        .filter(f => /\.(glb|gltf)$/i.test(f))
+        .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
     } catch (e) {
       return [];
     }

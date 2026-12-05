@@ -21,15 +21,15 @@ export function bindInteraction(d) {
       return;
     }
     if (d.mode === 'model') {
-      const hit = d.pickModel(e.clientX, e.clientY);
-      if (hit && hit.kind === 'decal') {
+      const pick = d.pickModel(e.clientX, e.clientY);
+      if (pick && pick.item) {
         d.setPlacing(null);
-        d.select(hit.item.zone, hit.item);
-        gesture.drag = { item: hit.item, mode: 'model' };
+        d.select(pick.item.zone, pick.item);
+        gesture.drag = { item: pick.item, mode: 'model' };
         return;
       }
       if (d.placingTeam) {
-        if (hit && hit.kind === 'surface') d.placeOnModel(d.placingTeam, hit);
+        if (pick) d.placeOnModel(d.placingTeam, pick.hit);
         else d.toast('点在模型外面了，往卫衣上点');
         return;
       }
@@ -62,13 +62,9 @@ export function bindInteraction(d) {
     if (gesture.drag) {
       const drag = gesture.drag;
       if (drag.mode === 'model') {
-        const hit = d.pickModel(e.clientX, e.clientY);
-        if (hit && hit.kind === 'surface') {
-          drag.item.point = hit.point.toArray();
-          drag.item.normal = hit.normal.toArray();
-          d.rebuildItemDecal(drag.item.zone, drag.item);
-          d.commit();
-        }
+        // 锚点跟着指针底下的表面走（指针压在元素自己身上也算）
+        const pick = d.pickModel(e.clientX, e.clientY);
+        if (pick) d.moveModelItem(drag.item, pick.hit);
         return;
       }
       const hit = d.pickZone(e.clientX, e.clientY);

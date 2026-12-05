@@ -3,7 +3,7 @@
  *   logo  { type:'logo', teamId, x, y, scale, rot, flip }
  *   text  { type:'text', text, size, x, y, scale, rot, color, stroke }
  * x/y 是印花区贴图上的像素坐标（左上为原点）。真实模型模式下没有 x/y，
- * 改为贴花锚点 point / normal（见 engine/decals.js）。
+ * 改为印花锚点 point / normal（世界坐标，见 engine/painter.js）。
  */
 export const ZONE_KEYS = ['front', 'back', 'sleeveL', 'sleeveR'];
 export const ZONE_LABELS = { front: '正面', back: '背面', sleeveL: '左袖', sleeveR: '右袖' };
